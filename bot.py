@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 import asyncio
 
 import schem
+import stackview
 import stacks
 
 load_dotenv()
@@ -32,6 +33,13 @@ ROLE_STYLE = {
     "donatur":   ("Donatur",   "♥"),
     "member":    ("Member",    "❖"),
 }
+
+# Kalau command baru gak muncul di Discord, isi ID server lu di sini (angka).
+# Command bakal langsung muncul di server itu, tapi cuma di server itu.
+# 0 = daftar global (default, bisa telat muncul).
+# Cara dapetin ID: Discord Settings > Advanced > nyalain Developer Mode,
+# lalu klik kanan nama server > Copy Server ID.
+GUILD_ID = 0
 
 # True = pas bot nyala, otomatis sync semua member di semua server bot ini.
 # False = cuma jalan kalau lu ketik /sync_nicknames
@@ -67,8 +75,17 @@ class NickBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
+        stackview.restore_views(self)
         try:
-            synced = await self.tree.sync()
+            if GUILD_ID:
+                guild = discord.Object(id=GUILD_ID)
+                self.tree.copy_global_to(guild=guild)
+                self.tree.clear_commands(guild=None)   # kosongin daftar global biar gak dobel
+                await self.tree.sync()
+                synced = await self.tree.sync(guild=guild)
+                log.info("Mode server tunggal (ID %s)", GUILD_ID)
+            else:
+                synced = await self.tree.sync()
             log.info("Command ke-sync ke Discord: %s", ", ".join("/" + c.name for c in synced))
         except Exception:
             log.exception("GAGAL sync command ke Discord")
@@ -245,7 +262,7 @@ SCHEM_EXT = (".litematic", ".schem", ".nbt", ".schematic")
 TEXT_EXT = (".txt", ".csv")
 
 
-@bot.tree.command(name="stack", description="Hitung material dari file schematic, hasilnya dalam bentuk stack")
+@bot.tree.command(name="materials", description="Hitung material dari file schematic, hasilnya dalam bentuk stack")
 @app_commands.describe(
     file="File build (.litematic / .schem / .nbt) atau file material list (.txt / .csv)",
     kolom="Cuma buat file .txt/.csv: pakai kolom Total atau Missing",
@@ -254,7 +271,7 @@ TEXT_EXT = (".txt", ".csv")
     app_commands.Choice(name="Total", value="total"),
     app_commands.Choice(name="Missing", value="missing"),
 ])
-async def stack_cmd(interaction: discord.Interaction, file: discord.Attachment,
+async def materials_cmd(interaction: discord.Interaction, file: discord.Attachment,
                     kolom: app_commands.Choice[str] | None = None):
     await interaction.response.defer()
     name = file.filename.lower()
@@ -277,21 +294,17 @@ async def stack_cmd(interaction: discord.Interaction, file: discord.Attachment,
         await interaction.followup.send(f"Gagal baca file: {e}")
         return
     except Exception:
-        log.exception("Error di /stack")
+        log.exception("Error di /materials")
         await interaction.followup.send("Gagal baca file itu (format gak sesuai).")
         return
     if not rows:
         await interaction.followup.send("Gak ada blok/item yang kebaca dari file itu.")
         return
-    header = file.filename + (f"  ({info})" if info else "")
-    result = f"{header}\n\n{stacks.render(rows)}"
-    if len(result) <= 1900:
-        await interaction.followup.send(f"```\n{result}\n```")
-    else:
-        await interaction.followup.send(
-            "Hasilnya panjang, jadi dikirim sebagai file.",
-            file=discord.File(io.BytesIO(result.encode("utf-8")), filename="stack.txt"),
-        )
+    rows = [(n, c) for n, c in rows if c > 0]
+    if not rows:
+        await interaction.followup.send("Gak ada blok/item yang kebaca dari file itu.")
+        return
+    await stackview.send_stack(interaction, file.filename, info, rows)
 
 
 if __name__ == "__main__":
